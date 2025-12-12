@@ -1,7 +1,26 @@
-# app.py
+# -------------------- Windows & CrewAI setup MUST come first --------------------
 import os
+import signal
+
+# Disable CrewAI telemetry that uses signals
+os.environ["CREWAI_TELEMETRY_DISABLED"] = "true"
+os.environ["CREWAI_TRACING_ENABLED"] = "false"
+
+
+# Configure Ollama for CrewAI's OpenAI-compatible interface (some internals use this)
+os.environ["OPENAI_API_BASE"] = "http://localhost:11434/v1"
+os.environ["OPENAI_MODEL_NAME"] = "llama3"
+os.environ["OPENAI_API_KEY"] = "ollama"  # dummy key, Ollama doesn't actually need one
+
+# On Windows, some Unix signals don't exist -> define safe fallbacks
+_missing_signals = ["SIGHUP", "SIGTSTP", "SIGQUIT", "SIGUSR1", "SIGUSR2", "SIGCONT"]
+for _name in _missing_signals:
+    if not hasattr(signal, _name):
+        setattr(signal, _name, signal.SIGINT)
+
+# -------------------- Standard imports ----------------------------------------------
 import uuid
-from typing import List, TypedDict, Literal, Dict, Any, Optional
+from typing import List, Literal, Dict, Any
 
 import numpy as np
 import redis
@@ -12,14 +31,22 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from redis.commands.search.query import Query
-from langgraph.graph import StateGraph, END
 
-# ---- Config -----------------------------------------------------------------
+# -------------------- CrewAI imports (AFTER the patch!) ------------------------------
+from crewai import Agent, Task, Crew, Process, LLM
+from crewai.tools import tool
+
+# ------------------------------------------------------------------------------------
+# Config
+# ------------------------------------------------------------------------------------
 
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 INDEX_NAME = "idx:nlp_slides"
 
-LLM_MODEL_NAME = os.getenv("LLM_MODEL_NAME", "llama3")
+# CrewAI LLM using Ollama
+OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+CREW_LLM_MODEL = os.getenv("CREW_LLM_MODEL", "ollama/llama3")
+
 EMBED_MODEL_NAME = os.getenv("EMBED_MODEL_NAME", "nomic-embed-text")
 
 UPLOAD_DIR = "uploads"
@@ -27,14 +54,24 @@ os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 r = redis.from_url(REDIS_URL)
 
-# ---- Embedding & Redis helpers ---------------------------------------------
+# Global CrewAI LLM configuration
+crew_llm = LLM(
+    model=CREW_LLM_MODEL,
+    base_url=OLLAMA_BASE_URL,
+)
+
+# ------------------------------------------------------------------------------------
+# Embedding & Redis helpers
+# ------------------------------------------------------------------------------------
 
 def embed(text: str) -> np.ndarray:
+    """Get vector embedding from Ollama."""
     resp = ollama.embeddings(model=EMBED_MODEL_NAME, prompt=text)
     return np.array(resp["embedding"], dtype="float32")
 
 
 def create_index_if_needed(dim: int):
+    """Create Redis vector index if it does not exist."""
     from redis.commands.search.field import TextField, VectorField
     from redis.commands.search.indexDefinition import IndexDefinition, IndexType
 
@@ -105,7 +142,9 @@ def retrieve_from_redis(query: str, domain: str, k: int = 5) -> List[Dict[str, A
         )
     return docs
 
-# ---- File text extraction ---------------------------------------------------
+# ------------------------------------------------------------------------------------
+# File text extraction (PPTX / PDF / DOCX)
+# ------------------------------------------------------------------------------------
 
 from pptx import Presentation
 import docx
@@ -161,42 +200,44 @@ def ingest_file(path: str, file_name: str, domain: str):
         count += 1
     return count
 
-# ---- Optional: fine-tuning hook --------------------------------------------
+# ------------------------------------------------------------------------------------
+# Optional: fine-tuning hook
+# ------------------------------------------------------------------------------------
 
 def trigger_finetune():
+    """Placeholder for your LoRA fine-tuning pipeline."""
     print("Finetune triggered (placeholder).")
 
-
-# ---- LLM call ---------------------------------------------------------------
-
-def call_llm(messages: List[dict]) -> str:
-    resp = ollama.chat(
-        model=LLM_MODEL_NAME,
-        messages=messages,
-    )
-    return resp["message"]["content"]
-
-# ---- LangGraph state & agents ----------------------------------------------
+# ------------------------------------------------------------------------------------
+# Mode / domain routing logic
+# ------------------------------------------------------------------------------------
 
 Mode = Literal["explain", "summarize", "quiz"]
 DomainChoice = Literal["nlp", "dl", "both"]
 
-class ChatState(TypedDict):
-    messages: List[dict]
-    mode: Optional[Mode]
-    target_domain: Optional[DomainChoice]
-    nlp_docs: List[Dict[str, Any]]
-    dl_docs: List[Dict[str, Any]]
-    nlp_answer: Optional[str]
-    dl_answer: Optional[str]
+
+def guess_mode(text: str) -> Mode:
+    l = text.lower()
+    if any(w in l for w in ["quiz", "test me", "questions"]):
+        return "quiz"
+    if "summary" in l or "summarize" in l:
+        return "summarize"
+    return "explain"
+
 
 def guess_domain(text: str) -> DomainChoice:
     t = text.lower()
-    nlp_keywords = ["token", "sequence", "nlp", "language", "embedding", "rnn", "lstm", "transformer", "bert"]
-    dl_keywords  = ["cnn", "vision", "image", "object detection", "resnet", "yolo", "deep learning", "convolution"]
+    nlp_keywords = [
+        "token", "sequence", "nlp", "language", "embedding",
+        "rnn", "lstm", "transformer", "bert"
+    ]
+    dl_keywords = [
+        "cnn", "vision", "image", "object detection",
+        "resnet", "yolo", "deep learning", "convolution"
+    ]
 
     nlp_score = sum(1 for w in nlp_keywords if w in t)
-    dl_score  = sum(1 for w in dl_keywords if w in t)
+    dl_score = sum(1 for w in dl_keywords if w in t)
 
     if nlp_score > 0 and dl_score == 0:
         return "nlp"
@@ -204,215 +245,230 @@ def guess_domain(text: str) -> DomainChoice:
         return "dl"
     if nlp_score == 0 and dl_score == 0:
         return "both"
-    # mixed signals -> both agents collaborate
+    # mixed → let both agents collaborate
     return "both"
 
-# RouterAgent: decide mode + which dataset(s)
-def router_agent(state: ChatState) -> ChatState:
-    last = state["messages"][-1]["content"]
-    l = last.lower()
+# ------------------------------------------------------------------------------------
+# CrewAI tools (RAG search for NLP / DL)
+# ------------------------------------------------------------------------------------
 
-    if any(word in l for word in ["quiz", "test me", "questions"]):
-        mode: Mode = "quiz"
-    elif "summary" in l or "summarize" in l:
-        mode = "summarize"
-    else:
-        mode = "explain"
-
-    state["mode"] = mode
-    state["target_domain"] = guess_domain(last)
-    return state
-
-# NLP search agent (uses NLP dataset)
-def nlp_search_agent(state: ChatState) -> ChatState:
-    if state.get("target_domain") in ("nlp", "both"):
-        query = state["messages"][-1]["content"]
-        try:
-            docs = retrieve_from_redis(query, domain="nlp", k=5)
-        except Exception as e:
-            docs = [{"id": "none", "text": f"(NLP search error: {e})", "file": "unknown", "source": "?", "domain": "nlp"}]
-        state["nlp_docs"] = docs
-    else:
-        state["nlp_docs"] = []
-    return state
-
-# DL search agent (uses DL dataset)
-def dl_search_agent(state: ChatState) -> ChatState:
-    if state.get("target_domain") in ("dl", "both"):
-        query = state["messages"][-1]["content"]
-        try:
-            docs = retrieve_from_redis(query, domain="dl", k=5)
-        except Exception as e:
-            docs = [{"id": "none", "text": f"(DL search error: {e})", "file": "unknown", "source": "?", "domain": "dl"}]
-        state["dl_docs"] = docs
-    else:
-        state["dl_docs"] = []
-    return state
-
-# NLP responder generates an answer from NLP docs (not yet shown to the user)
-def nlp_responder_agent(state: ChatState) -> ChatState:
-    if not state.get("nlp_docs"):
-        state["nlp_answer"] = None
-        return state
-
-    user_question = state["messages"][-1]["content"]
-    context = "\n\n---\n\n".join(
-        f"[N{i}] (File: {d.get('file')}, {d.get('source')})\n{d.get('text')}"
-        for i, d in enumerate(state["nlp_docs"], start=1)
-    )
-
-    mode = state.get("mode") or "explain"
-    if mode == "quiz":
-        task = "Create 2-3 MCQ questions (A,B,C) about this topic from an NLP perspective only."
-    elif mode == "summarize":
-        task = "Give a short summary from an NLP perspective only."
-    else:
-        task = "Explain step-by-step from an NLP perspective only."
-
-    system_prompt = (
-        "You are the NLP domain agent in a multi-agent system. "
-        "You ONLY use the provided NLP context. "
-        "You do NOT talk about computer vision unless it is explicitly described in the NLP context."
-    )
-    user_prompt = f"""
-Student question:
-{user_question}
-
-Task: {task}
-
-NLP context:
-{context}
-"""
-
-    answer = call_llm([
-        {"role": "system", "content": system_prompt},
-        {"role": "user", "content": user_prompt},
-    ])
-
-    state["nlp_answer"] = answer
-    return state
-
-# DL responder generates answer from DL docs (not yet shown to the user)
-def dl_responder_agent(state: ChatState) -> ChatState:
-    if not state.get("dl_docs"):
-        state["dl_answer"] = None
-        return state
-
-    user_question = state["messages"][-1]["content"]
-    context = "\n\n---\n\n".join(
-        f"[D{i}] (File: {d.get('file')}, {d.get('source')})\n{d.get('text')}"
-        for i, d in enumerate(state["dl_docs"], start=1)
-    )
-
-    mode = state.get("mode") or "explain"
-    if mode == "quiz":
-        task = "Create 2-3 MCQ questions (A,B,C) about this topic from a Deep Learning / Computer Vision perspective only."
-    elif mode == "summarize":
-        task = "Give a short summary from a Deep Learning / Computer Vision perspective only."
-    else:
-        task = "Explain step-by-step from a Deep Learning / Computer Vision perspective only."
-
-    system_prompt = (
-        "You are the Deep Learning / Computer Vision domain agent in a multi-agent system. "
-        "You ONLY use the provided DL/CV context. "
-        "You do NOT talk about NLP unless it is explicitly described in the context."
-    )
-    user_prompt = f"""
-Student question:
-{user_question}
-
-Task: {task}
-
-DL / CV context:
-{context}
-"""
-
-    answer = call_llm([
-        {"role": "system", "content": system_prompt},
-        {"role": "user", "content": user_prompt},
-    ])
-
-    state["dl_answer"] = answer
-    return state
-
-# CoordinatorAgent merges both answers (agents "talk to each other")
-def coordinator_agent(state: ChatState) -> ChatState:
-    user_question = state["messages"][-1]["content"]
-    nlp_answer = state.get("nlp_answer")
-    dl_answer = state.get("dl_answer")
-    mode = state.get("mode") or "explain"
-
-    # if only one domain answered, just forward it
-    if nlp_answer and not dl_answer:
-        final = nlp_answer
-    elif dl_answer and not nlp_answer:
-        final = dl_answer
-    else:
-        # both answered or neither (then both None)
-        system_prompt = (
-            "You are the coordinator in a multi-agent system with two experts: "
-            "NLP_Agent (for Natural Language Processing) and DL_Agent (for Deep Learning / Computer Vision).\n"
-            "You receive their separate answers and must:\n"
-            "1) Compare them\n"
-            "2) Resolve overlaps or contradictions\n"
-            "3) Produce a single, clear answer for the student.\n"
-            "If both agents cover different aspects, combine them. If they disagree, explain briefly and choose the better explanation.\n"
+@tool("NLP RAG search")
+def nlp_rag_search_tool(question: str) -> str:
+    """
+    Search the NLP knowledge base (slides, notes) in Redis and
+    return the most relevant context as numbered snippets.
+    """
+    docs = retrieve_from_redis(question, domain="nlp", k=5)
+    if not docs:
+        return "No NLP context found in the vector database."
+    chunks = []
+    for i, d in enumerate(docs, start=1):
+        chunks.append(
+            f"[N{i}] (File: {d.get('file')}, {d.get('source')})\n{d.get('text')}"
         )
-        user_prompt = f"""
-Student question:
-{user_question}
+    return "\n\n---\n\n".join(chunks)
 
-Mode: {mode}
 
-NLP_Agent answer:
-{nlp_answer or "(no answer)"}
+@tool("DL RAG search")
+def dl_rag_search_tool(question: str) -> str:
+    """
+    Search the Deep Learning / Computer Vision knowledge base in Redis and
+    return the most relevant context as numbered snippets.
+    """
+    docs = retrieve_from_redis(question, domain="dl", k=5)
+    if not docs:
+        return "No DL/CV context found in the vector database."
+    chunks = []
+    for i, d in enumerate(docs, start=1):
+        chunks.append(
+            f"[D{i}] (File: {d.get('file')}, {d.get('source')})\n{d.get('text')}"
+        )
+    return "\n\n---\n\n".join(chunks)
 
-DL_Agent answer:
-{dl_answer or "(no answer)"}
+# ------------------------------------------------------------------------------------
+# CrewAI agents
+# ------------------------------------------------------------------------------------
 
-Now produce ONE final answer for the student, referencing NLP vs DL perspectives when useful.
-"""
-        final = call_llm([
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ])
+nlp_agent = Agent(
+    role="NLP Expert",
+    goal=(
+        "Help the student understand NLP concepts such as tokenization, "
+        "RNN, LSTM, attention, transformers, etc., using the course material."
+    ),
+    backstory=(
+        "You are a university NLP tutor. You rely strictly on the provided "
+        "course slides and notes retrieved via your RAG search tool."
+    ),
+    tools=[nlp_rag_search_tool],
+    llm=crew_llm,
+    verbose=False,
+)
 
-    # Build explicit sources footer
-    sources = []
-    for i, d in enumerate(state.get("nlp_docs", []), start=1):
-        sources.append(f"[N{i}] {d.get('file')} – {d.get('source')} (NLP)")
-    for i, d in enumerate(state.get("dl_docs", []), start=1):
-        sources.append(f"[D{i}] {d.get('file')} – {d.get('source')} (DL)")
+dl_agent = Agent(
+    role="Deep Learning Expert",
+    goal=(
+        "Help the student understand Deep Learning and Computer Vision topics "
+        "such as CNNs, image classification, and object detection using the course material."
+    ),
+    backstory=(
+        "You are a university Deep Learning & Computer Vision tutor. You rely strictly "
+        "on the provided DL course material retrieved via your RAG search tool."
+    ),
+    tools=[dl_rag_search_tool],
+    llm=crew_llm,
+    verbose=False,
+)
 
-    if sources:
-        final = final + "\n\nSources used:\n" + "\n".join(sources)
+coordinator_agent = Agent(
+    role="Coordinator",
+    goal=(
+        "Merge and reconcile answers from the NLP Expert and DL Expert into a single, "
+        "clear explanation for the student."
+    ),
+    backstory=(
+        "You are the coordinator in a multi-agent team. You see the answers from the NLP "
+        "and DL agents and produce one final explanation, resolving overlaps and contradictions."
+    ),
+    llm=crew_llm,
+    verbose=False,
+)
 
-    state["messages"].append({"role": "assistant", "content": final})
-    return state
+# ------------------------------------------------------------------------------------
+# Helper to run the CrewAI pipeline for one chat turn
+# ------------------------------------------------------------------------------------
 
-# ---- Build graph -----------------------------------------------------------
+def run_multiagent_crew(
+    user_question: str,
+    mode: Mode,
+    domain: DomainChoice,
+    conversation_history: List[dict],
+) -> str:
+    """
+    Build a CrewAI crew dynamically for this question and run it.
+    """
+    # Short-term memory: turn history into plain text
+    history_text = ""
+    for m in conversation_history:
+        role = m.get("role", "user")
+        content = m.get("content", "")
+        history_text += f"{role}: {content}\n"
 
-graph = StateGraph(ChatState)
-graph.add_node("RouterAgent", router_agent)
-graph.add_node("NLP_SearchAgent", nlp_search_agent)
-graph.add_node("DL_SearchAgent", dl_search_agent)
-graph.add_node("NLP_ResponderAgent", nlp_responder_agent)
-graph.add_node("DL_ResponderAgent", dl_responder_agent)
-graph.add_node("CoordinatorAgent", coordinator_agent)
+    # Mode-specific task descriptions
+    if mode == "quiz":
+        nlp_task_desc = (
+            "Use your NLP RAG search tool to retrieve relevant NLP course context and create "
+            "2-3 multiple-choice questions (A,B,C) about the student's question from an NLP perspective. "
+            "Include the correct answer after each question."
+        )
+        dl_task_desc = (
+            "Use your DL RAG search tool to retrieve relevant DL/CV course context and create "
+            "2-3 multiple-choice questions (A,B,C) about the student's question from a DL perspective. "
+            "Include the correct answer after each question."
+        )
+        coordinator_desc = (
+            "You will receive quiz-style answers from the NLP and DL experts. "
+            "Combine them into one coherent quiz for the student, avoiding duplicates and contradictions."
+        )
+    elif mode == "summarize":
+        nlp_task_desc = (
+            "Use your NLP RAG search tool to retrieve relevant NLP course context and write a concise summary "
+            "focusing only on NLP aspects related to the student's question."
+        )
+        dl_task_desc = (
+            "Use your DL RAG search tool to retrieve relevant DL/CV course context and write a concise summary "
+            "focusing only on DL/CV aspects related to the student's question."
+        )
+        coordinator_desc = (
+            "You will receive two summaries: one from the NLP expert and one from the DL expert. "
+            "Combine them into one short, clear summary for the student, noting where NLP and DL perspectives differ."
+        )
+    else:  # explain
+        nlp_task_desc = (
+            "Use your NLP RAG search tool to retrieve relevant NLP course context and explain the concept to the student "
+            "step by step from an NLP perspective."
+        )
+        dl_task_desc = (
+            "Use your DL RAG search tool to retrieve relevant DL/CV course context and explain the concept to the student "
+            "step by step from a DL/CV perspective."
+        )
+        coordinator_desc = (
+            "You will receive two explanations: one purely from NLP and one from DL/CV. "
+            "Merge them into a single answer, clearly pointing out similarities, differences, and connections."
+        )
 
-graph.set_entry_point("RouterAgent")
-graph.add_edge("RouterAgent", "NLP_SearchAgent")
-graph.add_edge("NLP_SearchAgent", "DL_SearchAgent")
-graph.add_edge("DL_SearchAgent", "NLP_ResponderAgent")
-graph.add_edge("NLP_ResponderAgent", "DL_ResponderAgent")
-graph.add_edge("DL_ResponderAgent", "CoordinatorAgent")
-graph.add_edge("CoordinatorAgent", END)
+    tasks: List[Task] = []
 
-app_graph = graph.compile()
+    # Domain-specific tasks
+    if domain in ("nlp", "both"):
+        tasks.append(
+            Task(
+                description=(
+                    f"Student question:\n{user_question}\n\n"
+                    f"Conversation so far:\n{history_text}\n\n"
+                    f"{nlp_task_desc}"
+                ),
+                expected_output=(
+                    "A clear, concise answer from the NLP perspective "
+                    "based only on the provided NLP course material."
+                ),
+                agent=nlp_agent,
+            )
+        )
 
-# ---- FastAPI app ------------------------------------------------------------
+    if domain in ("dl", "both"):
+        tasks.append(
+            Task(
+                description=(
+                    f"Student question:\n{user_question}\n\n"
+                    f"Conversation so far:\n{history_text}\n\n"
+                    f"{dl_task_desc}"
+                ),
+                expected_output=(
+                    "A clear, concise answer from the Deep Learning / Computer Vision perspective "
+                    "based only on the provided DL/CV course material."
+                ),
+                agent=dl_agent,
+            )
+        )
+
+    # Coordinator always runs at the end
+    tasks.append(
+        Task(
+            description=(
+                "You are the CoordinatorAgent.\n\n"
+                f"Student question:\n{user_question}\n\n"
+                "You have access to the earlier agents' answers in this run. "
+                f"{coordinator_desc}\n\n"
+                "Return ONE final answer directly addressed to the student."
+            ),
+            expected_output=(
+                "A single merged answer for the student that reconciles the NLP and DL perspectives, "
+                "pointing out any overlaps or differences."
+            ),
+            agent=coordinator_agent,
+        )
+    )
+
+    crew = Crew(
+        agents=[nlp_agent, dl_agent, coordinator_agent],
+        tasks=tasks,
+        process=Process.sequential,
+        verbose=False,
+        tracing=False,  # ← FULL HARD DISABLE of CrewAI tracing
+        telemetry=False,  # ← Disable CrewAI cloud telemetry
+        cache=False,  # ← Prevent caching edge cases interfering
+    )
+
+
+    result = crew.kickoff()
+    return str(result)
+
+# ------------------------------------------------------------------------------------
+# FastAPI app
+# ------------------------------------------------------------------------------------
 
 app = FastAPI()
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -421,41 +477,68 @@ app.add_middleware(
     allow_credentials=True,
 )
 
+
 @app.get("/")
 async def root():
     return HTMLResponse("<h1>Backend is running. Open the frontend HTML file separately.</h1>")
 
+
 @app.post("/api/chat")
-async def chat_endpoint(message: str = Form(...), history: str = Form("[]")):
+async def chat_endpoint(
+    message: str = Form(...),
+    history: str = Form("[]"),
+    force_domain: str = Form("auto"),
+):
+    """
+    message: current user message
+    history: JSON of previous messages [{role, content}, ...]
+    force_domain: 'auto' | 'nlp' | 'dl' | 'both' (from frontend selector)
+    """
     import json
     try:
         hist: List[dict] = json.loads(history)
     except Exception:
         hist = []
 
-    state: ChatState = {
-        "messages": hist + [{"role": "user", "content": message}],
-        "mode": None,
-        "target_domain": None,
-        "nlp_docs": [],
-        "dl_docs": [],
-        "nlp_answer": None,
-        "dl_answer": None,
-    }
+    # 1) Decide mode and domain (RouterAgent behavior + optional override)
+    mode: Mode = guess_mode(message)
 
-    final_state = app_graph.invoke(state)
-    messages = final_state["messages"]
-    reply = messages[-1]["content"]
+    fd = (force_domain or "auto").lower()
+    if fd in ("nlp", "dl", "both"):
+        domain: DomainChoice = fd  # forced by UI
+    else:
+        domain: DomainChoice = guess_domain(message)
 
-    mode = final_state.get("mode", None)
-    target_domain = final_state.get("target_domain", None)
-    nlp_docs = final_state.get("nlp_docs", [])
-    dl_docs = final_state.get("dl_docs", [])
+    # 2) For thinking panel: run RAG search directly (not via CrewAI)
+    nlp_docs: List[Dict[str, Any]] = []
+    dl_docs: List[Dict[str, Any]] = []
+    if domain in ("nlp", "both"):
+        try:
+            nlp_docs = retrieve_from_redis(message, domain="nlp", k=5)
+        except Exception:
+            nlp_docs = []
+    if domain in ("dl", "both"):
+        try:
+            dl_docs = retrieve_from_redis(message, domain="dl", k=5)
+        except Exception:
+            dl_docs = []
 
+    # 3) Run CrewAI multi-agent pipeline
+    conversation_for_crew = hist + [{"role": "user", "content": message}]
+    final_answer = run_multiagent_crew(
+        user_question=message,
+        mode=mode,
+        domain=domain,
+        conversation_history=conversation_for_crew,
+    )
+
+    # 4) Update history for client
+    messages = conversation_for_crew + [{"role": "assistant", "content": final_answer}]
+
+    # 5) Build detailed thinking text for UI
     lines = []
-    lines.append(f"RouterAgent ➜ mode = {mode or 'unknown'}, domain = {target_domain or 'unknown'}")
-
-    lines.append(f"NLP_SearchAgent ➜ retrieved {len(nlp_docs)} chunks.")
+    lines.append(f"RouterAgent ➜ mode = {mode}, domain = {domain} (forced={force_domain})")
+    lines.append(f"NLP_Agent ➜ retrieved {len(nlp_docs)} chunks from NLP dataset.")
     if nlp_docs:
         lines.append("Top NLP sources:")
         for i, d in enumerate(nlp_docs[:3], start=1):
@@ -466,7 +549,7 @@ async def chat_endpoint(message: str = Form(...), history: str = Form("[]")):
             lines.append(f"      \"{snippet}\"")
 
     lines.append("")
-    lines.append(f"DL_SearchAgent ➜ retrieved {len(dl_docs)} chunks.")
+    lines.append(f"DL_Agent ➜ retrieved {len(dl_docs)} chunks from DL dataset.")
     if dl_docs:
         lines.append("Top DL sources:")
         for i, d in enumerate(dl_docs[:3], start=1):
@@ -477,17 +560,18 @@ async def chat_endpoint(message: str = Form(...), history: str = Form("[]")):
             lines.append(f"      \"{snippet}\"")
 
     lines.append("")
-    lines.append("CoordinatorAgent ➜ merged NLP and DL answers into a single response.")
+    lines.append("CoordinatorAgent ➜ merged agents' answers into the final response.")
 
     thinking = {
         "mode": mode,
-        "target_domain": target_domain,
+        "target_domain": domain,
         "nlp_retrieved": len(nlp_docs),
         "dl_retrieved": len(dl_docs),
         "explanation": "\n".join(lines),
     }
 
-    return JSONResponse({"reply": reply, "history": messages, "thinking": thinking})
+    return JSONResponse({"reply": final_answer, "history": messages, "thinking": thinking})
+
 
 @app.post("/api/upload")
 async def upload_files(
@@ -514,7 +598,9 @@ async def upload_files(
 
         try:
             chunks = ingest_file(save_path, file_name, domain)
-            results.append({"file": file_name, "status": "ok", "chunks": chunks, "domain": domain})
+            results.append(
+                {"file": file_name, "status": "ok", "chunks": chunks, "domain": domain}
+            )
         except Exception as e:
             results.append({"file": file_name, "status": "error", "error": str(e)})
 
@@ -525,11 +611,14 @@ async def upload_files(
 
     return JSONResponse({"results": results, "finetune_status": finetune_status})
 
+
 @app.get("/api/files")
 async def list_files():
     """Return distinct files stored in the Redis index with chunk counts and domain."""
     try:
-        res = r.ft(INDEX_NAME).search(Query("*").return_fields("file", "domain").paging(0, 1000))
+        res = r.ft(INDEX_NAME).search(
+            Query("*").return_fields("file", "domain").paging(0, 1000)
+        )
     except Exception:
         return JSONResponse({"files": []})
 
@@ -542,8 +631,12 @@ async def list_files():
                 counts[fname] = {"chunks": 0, "domain": domain}
             counts[fname]["chunks"] += 1
 
-    files = [{"file": f, "chunks": d["chunks"], "domain": d["domain"]} for f, d in counts.items()]
+    files = [
+        {"file": f, "chunks": d["chunks"], "domain": d["domain"]}
+        for f, d in counts.items()
+    ]
     return JSONResponse({"files": files})
+
 
 @app.delete("/api/files/{file_name}")
 async def delete_file(file_name: str):

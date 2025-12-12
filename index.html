@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>NLP Assistant</title>
+  <title>Multi-Agent NLP & DL Tutor (CrewAI)</title>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <style>
     :root {
@@ -72,6 +72,11 @@
       align-items: center;
       background: linear-gradient(to right, #020617, #111827);
     }
+    .header-left {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
     .header-title {
       font-size: 18px;
       font-weight: 600;
@@ -79,6 +84,33 @@
     .header-subtitle {
       font-size: 12px;
       color: var(--text-muted);
+    }
+    .header-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      padding: 4px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+      background: rgba(15,23,42,0.9);
+    }
+    .pill select {
+      background: transparent;
+      border: none;
+      color: var(--text-muted);
+      font-size: 11px;
+      outline: none;
+    }
+    .pill select option {
+      background: #020617;
+      color: var(--text);
     }
     .chat-window {
       flex: 1;
@@ -115,6 +147,20 @@
       border-top: 1px solid var(--border);
       background: rgba(15, 23, 42, 0.97);
       gap: 8px;
+      align-items: flex-end;
+    }
+    .chat-input-left {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      flex: 1;
+    }
+    .chat-input-meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11px;
+      color: var(--text-muted);
     }
     .chat-input textarea {
       flex: 1;
@@ -136,8 +182,13 @@
       font-weight: 500;
       cursor: pointer;
       font-size: 14px;
+      height: 36px;
     }
-    .chat-input button:hover { background: var(--accent-soft); }
+    .chat-input button[disabled] {
+      opacity: 0.6;
+      cursor: default;
+    }
+    .chat-input button:hover:not([disabled]) { background: var(--accent-soft); }
     .upload-status {
       font-size: 12px;
       margin-top: 8px;
@@ -192,23 +243,13 @@
     .files-list button:hover {
       background: rgba(239, 68, 68, 0.15);
     }
-    .pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 11px;
-      padding: 4px 8px;
-      border-radius: 999px;
-      border: 1px solid var(--border);
-      color: var(--text-muted);
-    }
   </style>
 </head>
 <body>
   <div class="sidebar">
     <div>
-      <h2>NLP Assistant</h2>
-      <p>Upload your slides and notes. The agents will use them to explain, summarize, and quiz you.</p>
+      <h2>NLP & DL Tutor</h2>
+      <p>Upload your NLP / DL slides and notes. The CrewAI agents will explain, summarize, and quiz you.</p>
     </div>
 
     <div class="card">
@@ -250,19 +291,31 @@
         <li>"Give me a quiz on transformers."</li>
         <li>"Summarize attention mechanism."</li>
         <li>"Compare CNNs and transformers."</li>
+        <li>"Explain the difference between NLP and CV models."</li>
       </ul>
     </div>
   </div>
 
   <div class="main">
     <div class="header">
-      <div>
-        <div class="header-title">Multi-Agent NLP & DL Tutor</div>
+      <div class="header-left">
+        <div class="header-title">Multi-Agent Tutor (CrewAI + Redis + Ollama)</div>
         <div class="header-subtitle">Router • NLP Agent • DL Agent • Coordinator</div>
       </div>
-      <div class="pill">
-        <span style="width:8px; height:8px; border-radius:999px; background:#22c55e;"></span>
-        Backend: connected
+      <div class="header-right">
+        <div class="pill">
+          <span style="width:8px; height:8px; border-radius:999px; background:#22c55e;"></span>
+          Backend: connected
+        </div>
+        <div class="pill">
+          <span>Agent routing:</span>
+          <select id="agent-mode">
+            <option value="auto">Auto (router decides)</option>
+            <option value="nlp">NLP only</option>
+            <option value="dl">DL only</option>
+            <option value="both">Both (collaboration)</option>
+          </select>
+        </div>
       </div>
     </div>
 
@@ -270,17 +323,23 @@
 
     <div class="thinking-panel" id="thinking-panel">
       <div class="thinking-title">Agent thinking</div>
-      <div id="thinking-text">Ask a question to see how the agents collaborate.</div>
+      <div id="thinking-text">Ask a question to see how Router, NLP, DL and Coordinator collaborate.</div>
     </div>
 
     <form class="chat-input" id="chat-form">
-      <textarea id="message" rows="2" placeholder="Ask about your NLP/DL material, e.g. 'Compare RNNs and CNNs'"></textarea>
-      <button type="submit">Send</button>
+      <div class="chat-input-left">
+        <div class="chat-input-meta">
+          <span id="input-hint">Press Enter to send • Shift+Enter for newline</span>
+          <span style="font-size:11px; color:var(--text-muted);">Modes: explain / summarize / quiz (detected from your message)</span>
+        </div>
+        <textarea id="message" rows="2" placeholder="Ask about your NLP/DL material, e.g. 'Compare RNNs and CNNs'"></textarea>
+      </div>
+      <button type="submit" id="send-btn">Send</button>
     </form>
   </div>
 
   <script>
-    const API_BASE = "http://localhost:8000";
+    const API_BASE = "http://127.0.0.1:8000";
     const chatWindow = document.getElementById("chat-window");
     const chatForm = document.getElementById("chat-form");
     const msgInput = document.getElementById("message");
@@ -289,8 +348,12 @@
     const thinkingText = document.getElementById("thinking-text");
     const fileListEl = document.getElementById("file-list");
     const refreshFilesBtn = document.getElementById("refresh-files");
+    const agentModeSelect = document.getElementById("agent-mode");
+    const sendBtn = document.getElementById("send-btn");
+    const inputHint = document.getElementById("input-hint");
 
     let history = [];
+    let isBusy = false;
 
     function formatText(content) {
       return content
@@ -331,6 +394,20 @@
       thinkingText.innerHTML = formatText(text);
     }
 
+    function setBusy(busy) {
+      isBusy = busy;
+      msgInput.disabled = busy;
+      sendBtn.disabled = busy;
+      if (busy) {
+        sendBtn.textContent = "Thinking...";
+        inputHint.textContent = "Waiting for the agents to respond...";
+      } else {
+        sendBtn.textContent = "Send";
+        inputHint.textContent = "Press Enter to send • Shift+Enter for newline";
+        msgInput.placeholder = "Ask about your NLP/DL material, e.g. 'Compare RNNs and CNNs'";
+      }
+    }
+
     async function fetchFiles() {
       fileListEl.innerHTML = "<li><span>Loading...</span></li>";
       try {
@@ -360,6 +437,7 @@
           fileListEl.appendChild(li);
         });
       } catch (e) {
+        console.error(e);
         fileListEl.innerHTML = "<li><span>Error loading files.</span></li>";
       }
     }
@@ -371,6 +449,7 @@
 
     // Send on Enter (Shift+Enter = newline)
     msgInput.addEventListener("keydown", (e) => {
+      if (isBusy) return; // ignore keys while busy
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
         chatForm.dispatchEvent(new Event("submit"));
@@ -379,41 +458,69 @@
 
     chatForm.addEventListener("submit", async (e) => {
       e.preventDefault();
+      if (isBusy) return;
+
       const text = msgInput.value.trim();
       if (!text) return;
 
       addMessage("user", text);
       msgInput.value = "";
+      setBusy(true);
+
+      const currentMode = agentModeSelect.value;
+      let modeLabel = {
+        auto: "Router decides which agents to use.",
+        nlp: "Forcing NLP agent only.",
+        dl: "Forcing DL agent only.",
+        both: "Using both NLP and DL agents + Coordinator."
+      }[currentMode] || "Router decides.";
+
       setThinking(
-        "RouterAgent: deciding mode and domain...\n" +
-        "NLP_SearchAgent: checking NLP knowledge base...\n" +
-        "DL_SearchAgent: checking DL knowledge base...\n" +
+        `RouterAgent: selecting mode & domain (${currentMode}).\n` +
+        `Info: ${modeLabel}\n\n` +
+        "NLP_Agent: checking NLP knowledge base...\n" +
+        "DL_Agent: checking DL knowledge base...\n" +
         "CoordinatorAgent: waiting for both agents to respond..."
       );
 
-      const formData = new FormData();
-      formData.append("message", text);
-      formData.append("history", JSON.stringify(history));
-
-      const res = await fetch(API_BASE + "/api/chat", {
-        method: "POST",
-        body: formData
-      });
-
-      const data = await res.json();
-      history = data.history || [];
-
-      // Persist history across refresh
       try {
-        localStorage.setItem("nlp_assistant_history", JSON.stringify(history));
-      } catch (e) {}
+        const formData = new FormData();
+        formData.append("message", text);
+        formData.append("history", JSON.stringify(history));
+        formData.append("force_domain", currentMode);
 
-      addMessage("assistant", data.reply, true);
+        const res = await fetch(API_BASE + "/api/chat", {
+          method: "POST",
+          body: formData
+        });
 
-      if (data.thinking && data.thinking.explanation) {
-        setThinking(data.thinking.explanation);
-      } else {
-        setThinking("No internal reasoning available.");
+        if (!res.ok) {
+          const errText = await res.text();
+          addMessage("assistant", "Error from server: " + errText);
+          setThinking("Error in /api/chat. Check backend logs.");
+          return;
+        }
+
+        const data = await res.json();
+        history = data.history || [];
+
+        try {
+          localStorage.setItem("nlp_dl_crew_history", JSON.stringify(history));
+        } catch (e) {}
+
+        addMessage("assistant", data.reply, true);
+
+        if (data.thinking && data.thinking.explanation) {
+          setThinking(data.thinking.explanation);
+        } else {
+          setThinking("No internal reasoning available.");
+        }
+      } catch (err) {
+        console.error(err);
+        addMessage("assistant", "Network error while contacting the backend.");
+        setThinking("Network error. Is the FastAPI backend running on 127.0.0.1:8000?");
+      } finally {
+        setBusy(false);
       }
     });
 
@@ -464,7 +571,7 @@
     // Restore chat history from localStorage on page load
     function restoreHistory() {
       try {
-        const saved = localStorage.getItem("nlp_assistant_history");
+        const saved = localStorage.getItem("nlp_dl_crew_history");
         if (!saved) return;
         const msgs = JSON.parse(saved);
         history = msgs;
