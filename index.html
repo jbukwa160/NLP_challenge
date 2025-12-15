@@ -1,482 +1,187 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
+  <meta charset="UTF-8" />
   <title>NLP Assistant</title>
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <style>
-    :root {
-      --bg: #0f172a;
-      --bg-light: #111827;
-      --accent: #2563eb;
-      --accent-soft: #1d4ed8;
-      --text: #e5e7eb;
-      --text-muted: #9ca3af;
-      --border: #1f2937;
-      --user-bubble: #2563eb;
-      --assistant-bubble: #111827;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      padding: 0;
-      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      background: radial-gradient(circle at top, #1f2937 0, #020617 60%);
-      color: var(--text);
-      height: 100vh;
-      display: flex;
-    }
-    .sidebar {
-      width: 340px;
-      border-right: 1px solid var(--border);
-      padding: 16px;
-      background: rgba(15, 23, 42, 0.9);
-      backdrop-filter: blur(10px);
-      display: flex;
-      flex-direction: column;
-      gap: 16px;
-    }
-    .sidebar h2 {
-      margin: 0 0 4px;
-      font-size: 20px;
-    }
-    .sidebar h3 {
-      margin: 16px 0 4px;
-      font-size: 14px;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-      color: var(--text-muted);
-    }
-    .sidebar p {
-      margin: 0;
-      font-size: 13px;
-      color: var(--text-muted);
-    }
-    .card {
-      border-radius: 12px;
-      border: 1px solid var(--border);
-      padding: 10px 12px;
-      background: rgba(15, 23, 42, 0.9);
-    }
-    .main {
-      flex: 1;
-      display: flex;
-      flex-direction: column;
-      backdrop-filter: blur(10px);
-    }
-    .header {
-      padding: 12px 16px;
-      border-bottom: 1px solid var(--border);
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      background: linear-gradient(to right, #020617, #111827);
-    }
-    .header-title {
-      font-size: 18px;
-      font-weight: 600;
-    }
-    .header-subtitle {
-      font-size: 12px;
-      color: var(--text-muted);
-    }
-    .chat-window {
-      flex: 1;
-      padding: 16px;
-      overflow-y: auto;
-    }
-    .msg {
-      margin-bottom: 12px;
-      display: flex;
-    }
-    .msg-user { justify-content: flex-end; }
-    .msg-assistant { justify-content: flex-start; }
-    .bubble {
-      max-width: 70%;
-      padding: 10px 12px;
-      border-radius: 14px;
-      font-size: 14px;
-      line-height: 1.5;
-      white-space: pre-wrap;
-      border: 1px solid transparent;
-    }
-    .msg-user .bubble {
-      background: var(--user-bubble);
-      color: white;
-      border-color: rgba(255,255,255,0.1);
-    }
-    .msg-assistant .bubble {
-      background: var(--assistant-bubble);
-      border-color: var(--border);
-    }
-    .chat-input {
-      display: flex;
-      padding: 10px 16px;
-      border-top: 1px solid var(--border);
-      background: rgba(15, 23, 42, 0.97);
-      gap: 8px;
-    }
-    .chat-input textarea {
-      flex: 1;
-      resize: none;
-      padding: 8px 10px;
-      border-radius: 10px;
-      border: 1px solid var(--border);
-      background: #020617;
-      color: var(--text);
-      font-family: inherit;
-      font-size: 14px;
-    }
-    .chat-input button {
-      padding: 0 16px;
-      border-radius: 999px;
-      border: none;
-      background: var(--accent);
-      color: white;
-      font-weight: 500;
-      cursor: pointer;
-      font-size: 14px;
-    }
-    .chat-input button:hover { background: var(--accent-soft); }
-    .upload-status {
-      font-size: 12px;
-      margin-top: 8px;
-      white-space: pre-wrap;
-      color: var(--text-muted);
-    }
-    .thinking-panel {
-      font-size: 12px;
-      color: var(--text-muted);
-      border-top: 1px solid var(--border);
-      padding: 8px 16px;
-      background: rgba(15, 23, 42, 0.95);
-    }
-    .thinking-title {
-      font-weight: 600;
-      font-size: 11px;
-      text-transform: uppercase;
-      letter-spacing: 0.12em;
-      color: var(--text-muted);
-      margin-bottom: 4px;
-    }
-    .files-list {
-      list-style: none;
-      padding: 0;
-      margin: 4px 0 0;
-      max-height: 140px;
-      overflow-y: auto;
-      font-size: 12px;
-    }
-    .files-list li {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding: 4px 0;
-      border-bottom: 1px solid rgba(15,23,42,0.6);
-    }
-    .files-list span {
-      max-width: 180px;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .files-list button {
-      border-radius: 999px;
-      border: 1px solid #ef4444;
-      background: transparent;
-      color: #fca5a5;
-      font-size: 11px;
-      padding: 2px 8px;
-      cursor: pointer;
-    }
-    .files-list button:hover {
-      background: rgba(239, 68, 68, 0.15);
-    }
-    .pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 11px;
-      padding: 4px 8px;
-      border-radius: 999px;
-      border: 1px solid var(--border);
-      color: var(--text-muted);
-    }
-  </style>
-</head>
-<body>
-  <div class="sidebar">
-    <div>
-      <h2>NLP Assistant</h2>
-      <p>Upload your slides and notes. The agents will use them to explain, summarize, and quiz you.</p>
-    </div>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
 
-    <div class="card">
-      <h3>Upload knowledge</h3>
-      <p>Accepted: PPTX, PDF, DOCX</p>
-      <form id="upload-form">
-        <input type="file" id="files" name="files" multiple style="margin-top: 6px; width: 100%;">
-        <div style="margin-top: 8px; font-size: 12px;">
-          <label>Dataset:</label>
-          <select id="domain" name="domain" style="margin-top:4px; width:100%;">
-            <option value="nlp">NLP (language models, RNN, LSTM, transformers)</option>
-            <option value="dl">Deep Learning / Vision (CNN, CV, etc.)</option>
+  <link rel="stylesheet" href="style.css" />
+</head>
+
+<body>
+  <div class="app-container">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <div class="logo-section">
+        <div class="logo-icon">🧠</div>
+        <div class="logo-text">
+          <div class="logo-title">NLP Assistant</div>
+          <div class="logo-subtitle">AI-Powered Learning</div>
+        </div>
+      </div>
+
+      <!-- Chats Section -->
+      <section class="section">
+        <div class="section-header">
+          <div class="section-title">
+            <span class="section-icon">💬</span>
+            Conversations
+          </div>
+          <button id="refresh-chats" class="btn-secondary"><span>Refresh</span></button>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">AI Model</label>
+          <select id="model-select" class="select">
+            <option value="">Loading models...</option>
           </select>
         </div>
-        <div style="margin-top: 8px; font-size: 12px;">
-          <label>
-            <input type="checkbox" id="finetune" name="finetune">
-            Trigger fine-tune (demo)
-          </label>
+
+        <div class="form-group">
+          <label class="form-label">Default Domain</label>
+          <select id="domain-default" class="select">
+            <option value="both">Both (Router decides)</option>
+            <option value="nlp">NLP only</option>
+            <option value="dl">DL only</option>
+          </select>
         </div>
-        <button type="submit" style="margin-top: 8px; width: 100%;">Upload & Ingest</button>
+
+        <div class="form-group">
+          <label class="form-label">Chat Title</label>
+          <input id="chat-title" class="input" placeholder="e.g. Course 2 - Week 3" />
+        </div>
+
+        <button id="new-chat-btn" class="btn btn-primary"><span>New Chat</span></button>
+
+        <ul class="list" id="chats-list"></ul>
+
+        <div class="status-text" id="active-chat-info">
+          No chat selected. Create one to start!
+        </div>
+      </section>
+
+      <!-- Upload Section -->
+      <section class="section">
+        <div class="section-header">
+          <div class="section-title">
+            <span class="section-icon">📤</span>
+            Upload Knowledge
+          </div>
+        </div>
+        <div class="section-description">
+          Supported formats: PPTX, PDF, DOCX
+        </div>
+
+        <form id="upload-form">
+          <div class="form-group">
+            <input type="file" id="files" name="files" multiple class="input" />
+          </div>
+
+          <div class="form-group">
+            <label class="form-label">Dataset Type</label>
+            <select id="domain" name="domain" class="select">
+              <option value="nlp">NLP (Language Models, RNN, LSTM, Transformers)</option>
+              <option value="dl">Deep Learning / Vision (CNN, CV, etc.)</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label">Course (bucket)</label>
+            <input id="course" name="course" class="input" placeholder="e.g. course_default or ml3" />
+          </div>
+
+          <div class="form-group">
+            <label class="form-label">Model bucket (optional)</label>
+            <select id="model-bucket" name="model_bucket" class="select">
+              <option value="">Shared (all models)</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label class="checkbox-wrapper">
+              <input type="checkbox" id="replace" name="replace" checked />
+              <span>Replace existing chunks in this bucket</span>
+            </label>
+          </div>
+
+          <button type="submit" class="btn btn-primary"><span>Upload & Ingest</span></button>
+        </form>
+
+        <div class="status-text" id="upload-status" style="display:none;"></div>
+      </section>
+
+      <!-- Files Section -->
+      <section class="section">
+        <div class="section-header">
+          <div class="section-title">
+            <span class="section-icon">📁</span>
+            Knowledge Base
+          </div>
+          <button id="refresh-files" class="btn-secondary"><span>Refresh</span></button>
+        </div>
+        <ul class="list" id="file-list"></ul>
+      </section>
+
+      <!-- Tips Section -->
+      <section class="section">
+        <div class="section-title">
+          <span class="section-icon">💡</span>
+          Quick Tips
+        </div>
+        <ul class="tips-list">
+          <li>Explain RNNs step by step</li>
+          <li>Give me a quiz on transformers</li>
+          <li>Summarize attention mechanism</li>
+          <li>Compare CNNs and transformers</li>
+        </ul>
+      </section>
+    </aside>
+
+    <!-- Main Content -->
+    <main class="main">
+      <header class="header">
+        <div class="header-content">
+          <div class="header-title">Multi-Agent NLP & DL Tutor</div>
+          <div class="header-subtitle">
+            <span class="agent-tag">Router</span>
+            <span class="agent-tag">NLP Agent</span>
+            <span class="agent-tag">DL Agent</span>
+            <span class="agent-tag">Coordinator</span>
+          </div>
+        </div>
+        <div class="status-badge">
+          <span class="status-dot"></span>
+          Backend Connected
+        </div>
+      </header>
+
+      <div class="chat-container" id="chat-window"></div>
+
+      <div class="thinking-panel">
+        <div class="thinking-header">
+          <div class="thinking-icon"></div>
+          <div class="thinking-title">Agent Reasoning</div>
+        </div>
+        <div class="thinking-content" id="thinking-text">
+          Create or select a chat, then ask a question to see how the agents collaborate.
+        </div>
+      </div>
+
+      <form class="input-container" id="chat-form">
+        <div class="input-wrapper">
+          <textarea
+            id="message"
+            class="input-field"
+            rows="2"
+            placeholder="Ask about your NLP/DL material..."
+          ></textarea>
+          <button type="submit" class="btn-send">➤</button>
+        </div>
       </form>
-      <div class="upload-status" id="upload-status"></div>
-    </div>
-
-    <div class="card">
-      <div style="display:flex; justify-content:space-between; align-items:center;">
-        <h3 style="margin:0;">Files in database</h3>
-        <button id="refresh-files" style="font-size:11px; padding:2px 8px; border-radius:999px; border:1px solid var(--border); background:transparent; color:var(--text-muted); cursor:pointer;">Refresh</button>
-      </div>
-      <ul class="files-list" id="file-list"></ul>
-    </div>
-
-    <div class="card">
-      <h3>Tips</h3>
-      <p>Ask things like:</p>
-      <ul style="margin:6px 0 0 16px; padding:0; font-size:12px; color:var(--text-muted);">
-        <li>"Explain RNNs step by step."</li>
-        <li>"Give me a quiz on transformers."</li>
-        <li>"Summarize attention mechanism."</li>
-        <li>"Compare CNNs and transformers."</li>
-      </ul>
-    </div>
+    </main>
   </div>
 
-  <div class="main">
-    <div class="header">
-      <div>
-        <div class="header-title">Multi-Agent NLP & DL Tutor</div>
-        <div class="header-subtitle">Router • NLP Agent • DL Agent • Coordinator</div>
-      </div>
-      <div class="pill">
-        <span style="width:8px; height:8px; border-radius:999px; background:#22c55e;"></span>
-        Backend: connected
-      </div>
-    </div>
-
-    <div class="chat-window" id="chat-window"></div>
-
-    <div class="thinking-panel" id="thinking-panel">
-      <div class="thinking-title">Agent thinking</div>
-      <div id="thinking-text">Ask a question to see how the agents collaborate.</div>
-    </div>
-
-    <form class="chat-input" id="chat-form">
-      <textarea id="message" rows="2" placeholder="Ask about your NLP/DL material, e.g. 'Compare RNNs and CNNs'"></textarea>
-      <button type="submit">Send</button>
-    </form>
-  </div>
-
-  <script>
-    const API_BASE = "http://localhost:8000";
-    const chatWindow = document.getElementById("chat-window");
-    const chatForm = document.getElementById("chat-form");
-    const msgInput = document.getElementById("message");
-    const uploadForm = document.getElementById("upload-form");
-    const uploadStatus = document.getElementById("upload-status");
-    const thinkingText = document.getElementById("thinking-text");
-    const fileListEl = document.getElementById("file-list");
-    const refreshFilesBtn = document.getElementById("refresh-files");
-
-    let history = [];
-
-    function formatText(content) {
-      return content
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/\n/g, "<br>");
-    }
-
-    function addMessage(role, content, animated = false) {
-      const div = document.createElement("div");
-      div.className = "msg msg-" + (role === "user" ? "user" : "assistant");
-      const bubble = document.createElement("div");
-      bubble.className = "bubble";
-      div.appendChild(bubble);
-      chatWindow.appendChild(div);
-      chatWindow.scrollTop = chatWindow.scrollHeight;
-
-      if (!animated || role === "user") {
-        bubble.innerHTML = formatText(content);
-        chatWindow.scrollTop = chatWindow.scrollHeight;
-        return;
-      }
-
-      // typing animation for assistant
-      let i = 0;
-      const interval = setInterval(() => {
-        bubble.innerHTML = formatText(content.slice(0, i));
-        chatWindow.scrollTop = chatWindow.scrollHeight;
-        i++;
-        if (i > content.length) {
-          clearInterval(interval);
-        }
-      }, 10);
-    }
-
-    function setThinking(text) {
-      thinkingText.innerHTML = formatText(text);
-    }
-
-    async function fetchFiles() {
-      fileListEl.innerHTML = "<li><span>Loading...</span></li>";
-      try {
-        const res = await fetch(API_BASE + "/api/files");
-        const data = await res.json();
-        const files = data.files || [];
-        if (!files.length) {
-          fileListEl.innerHTML = "<li><span>No files ingested yet.</span></li>";
-          return;
-        }
-        fileListEl.innerHTML = "";
-        files.forEach(f => {
-          const li = document.createElement("li");
-          const span = document.createElement("span");
-          span.textContent = `${f.file} [${f.domain}] (${f.chunks} chunks)`;
-          const btn = document.createElement("button");
-          btn.textContent = "Delete";
-          btn.onclick = async () => {
-            if (!confirm(`Remove ${f.file} from database?`)) return;
-            await fetch(API_BASE + "/api/files/" + encodeURIComponent(f.file), {
-              method: "DELETE"
-            });
-            fetchFiles();
-          };
-          li.appendChild(span);
-          li.appendChild(btn);
-          fileListEl.appendChild(li);
-        });
-      } catch (e) {
-        fileListEl.innerHTML = "<li><span>Error loading files.</span></li>";
-      }
-    }
-
-    refreshFilesBtn.addEventListener("click", (e) => {
-      e.preventDefault();
-      fetchFiles();
-    });
-
-    // Send on Enter (Shift+Enter = newline)
-    msgInput.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !e.shiftKey) {
-        e.preventDefault();
-        chatForm.dispatchEvent(new Event("submit"));
-      }
-    });
-
-    chatForm.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const text = msgInput.value.trim();
-      if (!text) return;
-
-      addMessage("user", text);
-      msgInput.value = "";
-      setThinking(
-        "RouterAgent: deciding mode and domain...\n" +
-        "NLP_SearchAgent: checking NLP knowledge base...\n" +
-        "DL_SearchAgent: checking DL knowledge base...\n" +
-        "CoordinatorAgent: waiting for both agents to respond..."
-      );
-
-      const formData = new FormData();
-      formData.append("message", text);
-      formData.append("history", JSON.stringify(history));
-
-      const res = await fetch(API_BASE + "/api/chat", {
-        method: "POST",
-        body: formData
-      });
-
-      const data = await res.json();
-      history = data.history || [];
-
-      // Persist history across refresh
-      try {
-        localStorage.setItem("nlp_assistant_history", JSON.stringify(history));
-      } catch (e) {}
-
-      addMessage("assistant", data.reply, true);
-
-      if (data.thinking && data.thinking.explanation) {
-        setThinking(data.thinking.explanation);
-      } else {
-        setThinking("No internal reasoning available.");
-      }
-    });
-
-    uploadForm.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const filesInput = document.getElementById("files");
-      const files = filesInput.files;
-      const finetune = document.getElementById("finetune").checked;
-      const domain = document.getElementById("domain").value;
-
-      if (!files.length) {
-        alert("Select at least one file.");
-        return;
-      }
-
-      const formData = new FormData();
-      for (let f of files) {
-        formData.append("files", f);
-      }
-      formData.append("domain", domain);
-      formData.append("finetune", String(finetune));
-
-      uploadStatus.textContent = "Uploading and ingesting...";
-      const res = await fetch(API_BASE + "/api/upload", {
-        method: "POST",
-        body: formData
-      });
-      const data = await res.json();
-      let text = (data.results || []).map(r => {
-        if (r.status === "ok") {
-          return `${r.file} [${r.domain}]: stored ${r.chunks} chunks ✅`;
-        } else if (r.status === "unsupported") {
-          return `${r.file}: unsupported file type ❌`;
-        } else {
-          return `${r.file}: error – ${r.error}`;
-        }
-      }).join("\n");
-
-      if (data.finetune_status === "done") {
-        text += "\n\nFine-tuning completed (demo placeholder).";
-      }
-
-      uploadStatus.textContent = text;
-      filesInput.value = "";
-      fetchFiles();
-    });
-
-    // Restore chat history from localStorage on page load
-    function restoreHistory() {
-      try {
-        const saved = localStorage.getItem("nlp_assistant_history");
-        if (!saved) return;
-        const msgs = JSON.parse(saved);
-        history = msgs;
-        msgs.forEach(m => {
-          addMessage(m.role, m.content, false);
-        });
-      } catch (e) {}
-    }
-
-    // initial load
-    restoreHistory();
-    fetchFiles();
-  </script>
+  <!-- Load JS at bottom so DOM exists -->
+  <script src="app.js"></script>
 </body>
 </html>
